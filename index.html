@@ -415,7 +415,7 @@ function applyData(d){for(const c of COLS)S[c]=c==='workers'?(d[c]||[]).map(norm
 async function pull(){
   if(!live||pending)return;
   try{const d=await api('GET','/api/data');if(pending||!live)return;const j=JSON.stringify(d);setSync('ok','Сохраняется для всех','Сохранено');if(j===lastData)return;lastData=j;applyData(d);LS.set('ceh.cache',j);render()}
-  catch(e){if(e.status!==401)setSync('demo','Нет связи с сервером. Изменения сохранятся, когда связь вернётся.','Нет связи')}
+  catch(e){if(e.status!==401)setSync('demo','Нет связи с сервером. Проверьте интернет.','Нет связи')}
 }
 function signOut(msg){TOK='';live=false;lastData='';clearInterval(pullI);LS.set('ceh.token','');LS.set('ceh.me','');LS.set('ceh.cache','');S.me='';if(S.sheet)forceClose();loadDemo();setSync('demo','Демо: изменения сохраняются только в этом браузере','Демо');render();if(msg)toast(msg)}
 function tgScript(){const el=document.createElement('script');el.src='https://telegram.org/js/telegram-web-app.js';el.onload=()=>{try{Telegram.WebApp.ready();Telegram.WebApp.expand()}catch(e){}};document.head.appendChild(el)}
