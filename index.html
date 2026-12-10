@@ -330,9 +330,10 @@ details.past .team{padding-bottom:14px}
 const STAGES=[['zamer','Замер'],['proekt','Проект'],['zakup','Закупка'],['raskroy','Раскрой'],['kromka','Кромка'],['prisadka','Присадка'],['pokraska','Покраска'],['sborka','Сборка'],['montazh','Доставка и монтаж']];
 const SC={zamer:'#5873d1',proekt:'#8a5fd0',zakup:'#6f8a2b',raskroy:'#e06a2b',kromka:'#c4930c',prisadka:'#1f9488',pokraska:'#d1508f',sborka:'#8b6a4a',montazh:'#2a83c6'};
 const ST={todo:'Ждёт',doing:'В работе',done:'Готово',problem:'Проблема'};
-/* Telegram bot username (without @). Empty until the bot exists; then the "invite" button appears on staff cards.
-   Bot contract: worker.invite is the /start code; the bot stores the chat id in worker.tgChat. */
-const BOT='';
+/* Telegram bot (without @) and the shared server: a Cloudflare Worker, code in worker/.
+   Sign-in: the bot's «Цех» button (Telegram Mini App) or /login for a computer. Without sign-in the hub is a local demo.
+   Bot contract: worker.invite is the single-use /start code; the bot stores the chat id in worker.tgChat. */
+const BOT='shin_mebel_bot';
 const isLead=w=>!!w&&!!w.lead;
 const COLS=['workers','orders','tasks','settings'];
 const SN=Object.fromEntries(STAGES);
@@ -341,6 +342,8 @@ let db=null,live=false,ready=false,slowT=0,toastT=0,undoFn=null;
 const $=s=>document.querySelector(s);
 const LS={get(k){try{return localStorage.getItem(k)||''}catch(e){return ''}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
 S.me=LS.get('ceh.me');
+const API=(LS.get('ceh.api')||'https://ceh-bot.khan-viktor-2000.workers.dev').replace(/\/$/,'');
+let TOK=LS.get('ceh.token'),pending=0,pullI=0,lastData='';
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
@@ -369,7 +372,7 @@ const defMap=()=>((S.settings.find(x=>x.id==='defaults')||{}).map)||{};
 const defWho=k=>{const m=defMap()[k],mw=m&&wById(m);if(mw&&!mw.gone)return m;const w=staff().filter(w=>(w.skills||[]).includes(k)).sort(sortW)[0];return w?w.id:''};
 const loadOf=id=>{let d=0,q=0;for(const o of active())for(const s of on(o))if(s.who===id&&s.st!=='done'){if(s.st==='todo')q++;else d++}q+=S.tasks.filter(t=>t.who===id&&!t.done).length;return {d,q,n:d+q}};
 const todayLong=()=>{const t=new Date().toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long'});return t.charAt(0).toUpperCase()+t.slice(1)};
-const staff=()=>S.workers.filter(w=>!w.gone);
+const staff=()=>S.workers.filter(w=>!w.gone&&!w.hidden);
 const sortW=(a,b)=>(isLead(b)-isLead(a))||((b.core?1:0)-(a.core?1:0))||String(a.name).localeCompare(String(b.name),'ru');
 const roleText=w=>[w.lead?'Руководитель':'',...(w.skills||[]).map(k=>SN[k]).filter(Boolean)].filter(Boolean).join(', ');
 const normW=w=>{if(Array.isArray(w.skills))return {core:true,phone:'',tg:'',...w};const k=roleKey(w.role);return {core:true,phone:'',tg:'',...w,skills:k?[k]:[],lead:['Руководитель','Владелец','Мастер'].includes(w.role)}};
@@ -399,11 +402,49 @@ function toast(t,undo){const el=$('#toast');el.innerHTML='<span></span>'+(undo?'
 function setSync(c,t,l){const el=$('#sync');el.className='sync '+c;el.title=t;$('#syncl').textContent=l||''}
 
 const queues={};
-function write(key,fn){queues[key]=(queues[key]||Promise.resolve()).then(fn).catch(()=>toast('Не сохранилось. Проверьте интернет и повторите.'))}
+function write(key,fn){pending++;queues[key]=(queues[key]||Promise.resolve()).then(fn).catch(e=>{if(e&&e.status===401)return;toast(e&&e.status===403?'Нет прав на это изменение. Его может сделать руководитель.':'Не сохранилось. Проверьте интернет и повторите.');if(live)setTimeout(pull,300)}).finally(()=>{pending--})}
+
+/* ---- shared server ---- */
+async function api(m,path,body){
+  const r=await fetch(API+path,{method:m,headers:{'content-type':'application/json',...(TOK?{Authorization:'Bearer '+TOK}:{})},body:body?JSON.stringify(body):undefined});
+  if(r.status===401){signOut('Вход устарел. Откройте бот @'+BOT+' и нажмите «Цех».');throw Object.assign(new Error('auth'),{status:401})}
+  if(!r.ok)throw Object.assign(new Error('http'),{status:r.status});
+  return r.json();
+}
+function applyData(d){for(const c of COLS)S[c]=c==='workers'?(d[c]||[]).map(normW):(d[c]||[]);if(d.me){S.me=d.me;LS.set('ceh.me',d.me)}}
+async function pull(){
+  if(!live||pending)return;
+  try{const d=await api('GET','/api/data');if(pending||!live)return;const j=JSON.stringify(d);setSync('ok','Сохраняется для всех','Сохранено');if(j===lastData)return;lastData=j;applyData(d);LS.set('ceh.cache',j);render()}
+  catch(e){if(e.status!==401)setSync('demo','Нет связи с сервером. Изменения сохранятся, когда связь вернётся.','Нет связи')}
+}
+function signOut(msg){TOK='';live=false;lastData='';clearInterval(pullI);LS.set('ceh.token','');LS.set('ceh.me','');LS.set('ceh.cache','');S.me='';if(S.sheet)forceClose();loadDemo();setSync('demo','Демо: изменения сохраняются только в этом браузере','Демо');render();if(msg)toast(msg)}
+function tgScript(){const el=document.createElement('script');el.src='https://telegram.org/js/telegram-web-app.js';el.onload=()=>{try{Telegram.WebApp.ready();Telegram.WebApp.expand()}catch(e){}};document.head.appendChild(el)}
+async function liveStart(){
+  const h=new URLSearchParams(location.hash.slice(1)),init=h.get('tgWebAppData'),code=h.get('login');let msg='',fresh=false;
+  if(init||h.get('tgWebAppPlatform'))tgScript();
+  if(init||code){
+    try{const r=await fetch(API+'/api/auth',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(init?{initData:init}:{login:code})});
+      if(r.ok){const d=await r.json();TOK=d.token;LS.set('ceh.token',TOK);if(S.me!==d.me)LS.set('ceh.cache','');S.me=d.me;LS.set('ceh.me',d.me);fresh=true}
+      else if(!TOK)msg=init?'Вас ещё не подключили к боту. Попросите у руководителя ссылку-приглашение.':'Ссылка для входа устарела. Отправьте боту /login ещё раз.'}
+    catch(e){if(!TOK)msg='Нет связи с сервером. Попробуйте ещё раз.'}
+    history.replaceState(null,'',location.pathname+location.search+'#'+route());
+  }
+  if(!TOK)return msg;
+  live=true;
+  try{const c=LS.get('ceh.cache');if(c){applyData(JSON.parse(c));lastData=c;ready=true;render()}}catch(e){}
+  setSync('','Загружаю','…');
+  await pull();
+  if(!live)return '';
+  ready=true;if(fresh){const tgt=isLead(wById(S.me))?'board':'my';if(route()!==tgt)history.replaceState(null,'',location.pathname+location.search+'#'+tgt);const me=wById(S.me);if(me)toast('Здравствуйте, '+me.name+'!')}
+  render();
+  pullI=setInterval(pull,15000);
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')pull()});
+  return true;
+}
 function saveDemo(){try{localStorage.setItem('ceh.demo.v2',JSON.stringify({workers:S.workers,orders:S.orders,tasks:S.tasks,settings:S.settings}))}catch(e){}}
 function loadDemo(fresh){let x=null;if(!fresh){try{x=JSON.parse(localStorage.getItem('ceh.demo.v2')||'null')}catch(e){}}if(!x||!Array.isArray(x.orders))x=sample();for(const c of COLS)S[c]=Array.isArray(x[c])?x[c]:[];S.workers=S.workers.map(normW)}
-function put(col,obj){const i=S[col].findIndex(x=>x.id===obj.id);if(i<0)S[col].push(obj);else S[col][i]=obj;render();if(!live){saveDemo();return}const {id,...data}=obj;write(col+'/'+id,()=>db.doc(col+'/'+id).set(data))}
-function del(col,id){S[col]=S[col].filter(x=>x.id!==id);render();if(!live){saveDemo();return}write(col+'/'+id,()=>db.doc(col+'/'+id).delete())}
+function put(col,obj){const i=S[col].findIndex(x=>x.id===obj.id);if(i<0)S[col].push(obj);else S[col][i]=obj;render();if(!live){saveDemo();return}const {id,...data}=obj;write(col+'/'+id,()=>TOK?api('PUT','/api/doc/'+col+'/'+encodeURIComponent(id),data):db.doc(col+'/'+id).set(data))}
+function del(col,id){S[col]=S[col].filter(x=>x.id!==id);render();if(!live){saveDemo();return}write(col+'/'+id,()=>TOK?api('DELETE','/api/doc/'+col+'/'+encodeURIComponent(id)):db.doc(col+'/'+id).delete())}
 const rows=snap=>{const l=snap&&(snap.docs||snap)||[];return Array.from(l).map(d=>{const v=typeof d.data==='function'?d.data():(d.data&&typeof d.data==='object'?d.data:d);return {...v,id:d.id}})};
 function sub(col){
   let q;try{q=db.collection(col)}catch(e){return}
@@ -467,13 +508,14 @@ function render(){
   for(const k in vals){const el=document.getElementById(k);if(el&&v.contains(el)&&vals[k]!=='')el.value=vals[k]}
   if(fid){const el=document.getElementById(fid);if(el){el.focus();try{if(s0!==null)el.setSelectionRange(s0,s1)}catch(e){}}}
 }
-const sampleNote=()=>!live?`<div class="banner"><span>Это демо-версия. Попробуйте всё: изменения сохраняются только в этом браузере.</span><button class="btn" data-act="demoreset">Начать демо заново</button></div>`:S.workers.concat(S.orders,S.tasks).some(x=>x.sample)?`<div class="banner"><span>Сейчас здесь примерные заказы и работники, чтобы было видно, как всё работает.</span><a class="btn" href="#team">Убрать примеры</a></div>`:'';
+const sampleNote=()=>!live?`<div class="banner"><span>Это демо-версия: изменения сохраняются только в этом браузере. Чтобы работать всей командой, откройте бот @${BOT} и нажмите кнопку «Цех». С компьютера: отправьте боту /login.</span><a class="btn ink" href="https://t.me/${BOT}" target="_blank" rel="noopener">${I(IC.send)}Открыть бот</a><button class="btn" data-act="demoreset">Начать демо заново</button></div>`:S.workers.concat(S.orders,S.tasks).some(x=>x.sample)?`<div class="banner"><span>Сейчас здесь примерные заказы и работники, чтобы было видно, как всё работает.</span><a class="btn" href="#team">Убрать примеры</a></div>`:'';
 
 function whoTiles(){return `<div class="who-grid">${staff().sort(sortW).map(w=>`<button class="who" data-act="setme" data-id="${esc(w.id)}" aria-pressed="${w.id===S.me}">${av(w,'big')}<b>${esc(w.name)}</b><span class="muted">${esc(roleText(w))}</span></button>`).join('')}</div>`}
 const meNote=()=>wById(S.me)?'':`<div class="banner" style="background:var(--surf);box-shadow:inset 0 0 0 1px var(--line)"><span>Чтобы заводить заказы и менять команду, выберите себя.</span><button class="btn" data-act="who">Выбрать себя</button></div>`;
 function viewMy(){
   const me=wById(S.me);
   if(!staff().length)return `<div class="empty">${I(IC.team,40)}<h1>Сначала добавьте команду</h1><p>Внесите работников, и каждый сможет открыть здесь свои задачи.</p><a class="btn ink" href="#team">Добавить работников</a></div>`;
+  if(!me&&live)return `<div class="empty">${I(IC.team,40)}<h1>Профиль не найден</h1><p>Попросите руководителя проверить вашу карточку в команде.</p></div>`;
   if(!me)return `<div class="hello"><h1>Кто вы?</h1><p class="muted">Нажмите на своё имя. Телефон запомнит выбор, и здесь будут только ваши задачи.</p></div>${whoTiles()}<p class="muted">Можно и без профиля: откройте <a href="#board">доску производства</a>.</p>`;
   const it=myItems(),dt=doneToday();
   const probs=it.filter(x=>x.t==='s'&&x.s.st==='problem'),rest=it.filter(x=>!probs.includes(x));
@@ -563,7 +605,7 @@ function workStats(w){
   const rows=ms.map(([y,mo])=>{const by={};let n=0;for(const o of S.orders)for(const s of on(o))if(s.who===w.id&&s.st==='done'&&s.at){const x=new Date(s.at);if(x.getFullYear()===y&&x.getMonth()===mo){n++;by[s.k]=(by[s.k]||0)+1}}const nm=new Date(y,mo,1).toLocaleDateString('ru-RU',{month:'long'});return `<div class="stat"><span class="stat-h"><b class="num-font">${n}</b><span>${pl(n,['этап','этапа','этапов'])} · ${nm}</span></span>${n?`<span class="stat-k">${Object.entries(by).map(([k,c])=>`<span class="chip" style="--c:${sc(k)}">${esc(SN[k]||k)} × ${c}</span>`).join('')}</span>`:''}</div>`});
   return `<h3 class="p-sub">Выработка</h3><p class="muted" style="font-size:14px;margin-top:-8px">Сколько этапов закрыто за месяц. Пригодится для сдельной оплаты.</p><div class="stats">${rows.join('')}</div>`;
 }
-const tgBlock=w=>w.gone?'':w.tgChat?`<p class="tgs ok">${I(IC.check,18)}<span>Бот подключён: задачи приходят в Telegram.</span></p>`:BOT?`<button class="btn" data-act="winvite" data-id="${esc(w.id)}">${I(IC.send)}Пригласить в Telegram-бот</button>`:`<p class="tgs">${I(IC.send,18)}<span>Когда заработает Telegram-бот, здесь появится кнопка «Пригласить в бот». Человек нажмёт «Старт», и задачи начнут приходить в Telegram.</span></p>`;
+const tgBlock=w=>w.gone?'':w.tgChat?`<p class="tgs ok">${I(IC.check,18)}<span>Бот подключён: задачи приходят в Telegram.</span></p>`:live?`<button class="btn" data-act="winvite" data-id="${esc(w.id)}">${I(IC.send)}Пригласить в Telegram-бот</button><p class="tgs">${I(IC.send,18)}<span>Отправьте ссылку человеку. Он нажмёт «Старт», и задачи начнут приходить ему в Telegram. Ссылка срабатывает один раз.</span></p>`:`<p class="tgs">${I(IC.send,18)}<span>В рабочей версии здесь кнопка «Пригласить в Telegram-бот». Человек нажмёт «Старт», и задачи начнут приходить в Telegram.</span></p>`;
 const contactRow=w=>w.gone||!(w.phone||w.tg)?'':`<div class="acts">${w.phone?`<a class="btn" href="${telHref(w.phone)}">${I(IC.phone)}Позвонить</a>`:''}${w.tg?`<a class="btn" href="https://t.me/${esc(w.tg)}" target="_blank" rel="noopener">${I(IC.send)}Написать</a>`:''}</div>`;
 const skillPicker=(act,sk,lead)=>`<div class="f"><span id="${act}-l">Что делает</span><div class="skills" role="group" aria-labelledby="${act}-l">${STAGES.map(([k,n])=>`<button type="button" class="sk" style="--c:${sc(k)}" data-act="${act}" data-v="${k}" aria-pressed="${sk.includes(k)}">${esc(n)}</button>`).join('')}${lead!==undefined?`<button type="button" class="sk" style="--c:var(--ink)" data-act="wlead" aria-pressed="${!!lead}">Руководитель</button>`:''}</div></div>`;
 const leaveFoot=()=>'<span style="flex:1 1 100%;font-weight:600">Закрыть без сохранения? Введённое пропадёт.</span><button class="btn warn" data-act="leaveyes">Закрыть без сохранения</button><button class="btn ink" data-act="cancel">Вернуться</button>';
@@ -596,7 +638,8 @@ function renderSheet(){
   const fk=ds&&ds.act?`[data-act="${ds.act}"]`+(ds.v?`[data-v="${ds.v}"]`:'')+(ds.id?`[data-id="${ds.id}"]`:'')+(ds.i?`[data-i="${ds.i}"]`:''):(a&&a.id&&ds?'#'+a.id:'');
   const leave=S.confirm==='leave'?leaveFoot():'';
   let h='';
-  if(m==='who')h=head('<h2>Кто вы?</h2>','<p class="muted">Телефон запомнит выбор.</p>')+(staff().length?whoTiles():'<p class="muted">В команде пока никого.</p>')+'<div class="foot"><button class="btn ink" data-act="sclose">Готово</button></div>';
+  if(m==='who'&&live){const me=wById(S.me);h=head('<h2>Вы вошли</h2>')+(me?`<div class="who-grid"><div class="who" style="cursor:default">${av(me,'big')}<b>${esc(me.name)}</b><span class="muted">${esc(roleText(me))}</span></div></div>`:'')+`<p class="muted">Вход через Telegram-бот @${BOT}. На этом устройстве он сохранится на 2 месяца.</p><div class="foot"><button class="btn ink" data-act="sclose">Готово</button><button class="btn ghost" data-act="signout">Выйти</button></div>`}
+  else if(m==='who')h=head('<h2>Кто вы?</h2>','<p class="muted">Телефон запомнит выбор.</p>')+(staff().length?whoTiles():'<p class="muted">В команде пока никого.</p>')+'<div class="foot"><button class="btn ink" data-act="sclose">Готово</button></div>';
   else if(m==='task'){const t=S.td,wo=staff().sort(sortW).map(w=>`<option value="${esc(w.id)}"${w.id===t.who?' selected':''}>${esc(w.name)}</option>`).join('');h=head('<h2>Разовая задача</h2>','<p class="muted">Для дел вне заказов: забрать фурнитуру, починить станок.</p>')+`<label class="f">Что сделать<input id="tt" data-t="title" data-autofocus value="${esc(t.title)}" placeholder="Например: забрать кромку у поставщика"></label><div class="two"><label class="f">Кому<select id="tw" data-t="who"><option value="">Пока никому</option>${wo}</select></label><label class="f">Срок<input id="td" data-t="due" type="date" value="${esc(t.due)}"></label></div><p class="err" id="terr"></p><div class="foot">${leave||'<button class="btn ink" data-act="tadd">Добавить задачу</button><button class="btn ghost" data-act="sclose">Отмена</button>'}</div>`}
   else if(m==='worker'){const w=wById(S.editW),d=S.wd,L=w?loadOf(w.id):{n:0},others=staff().filter(x=>!w||x.id!==w.id).sort(sortW);
     let foot;
@@ -689,7 +732,8 @@ document.addEventListener('click',e=>{
     case 'newtask':openSheet('task',null,b);break;
     case 'newworker':openSheet('worker',null,b);break;
     case 'who':openSheet('who',null,b);break;
-    case 'setme':{S.me=id;LS.set('ceh.me',id);S.prob='';if(S.sheet==='who')forceClose();const tgt=isLead(wById(id))?'board':'my';if(route()!==tgt)location.hash=tgt;render();if(isLead(wById(id)))toast('Здравствуйте, '+wname(id)+'! Ваши личные задачи во вкладке «Мои»');break}
+    case 'signout':signOut('Вы вышли. Войти снова можно через бот @'+BOT+'.');break;
+    case 'setme':{if(live)break;S.me=id;LS.set('ceh.me',id);S.prob='';if(S.sheet==='who')forceClose();const tgt=isLead(wById(id))?'board':'my';if(route()!==tgt)location.hash=tgt;render();if(isLead(wById(id)))toast('Здравствуйте, '+wname(id)+'! Ваши личные задачи во вкладке «Мои»');break}
     case 'logout':S.me='';LS.set('ceh.me','');forceClose();location.hash='board';render();break;
     case 'filter':S.f=b.dataset.v;render();break;
     case 'wadd':saveWorker();break;
@@ -713,7 +757,7 @@ document.addEventListener('click',e=>{
     case 'wlead':S.wd.lead=!S.wd.lead;renderSheet();break;
     case 'wcore':S.wd.core=b.dataset.v==='1';renderSheet();break;
     case 'wcontacts':(async()=>{try{const [c]=await navigator.contacts.select(['name','tel'],{multiple:false});if(!c||!S.wd)return;if(c.name&&c.name[0]&&!S.wd.name.trim())S.wd.name=c.name[0];if(c.tel&&c.tel[0])S.wd.phone=normPhone(c.tel[0])||c.tel[0];renderSheet()}catch(err){}})();break;
-    case 'winvite':{const w=wById(id);if(!w||!BOT)break;const link=`https://t.me/${BOT}?start=${encodeURIComponent(w.invite||w.id)}`,text=`${w.name}, это цех. Откройте ссылку и нажмите «Старт»: задачи будут приходить сюда.`;if(navigator.share)navigator.share({text,url:link}).catch(()=>{});else window.open('https://t.me/share/url?url='+encodeURIComponent(link)+'&text='+encodeURIComponent(text),'_blank');break}
+    case 'winvite':{const w=wById(id);if(!w||!live)break;let code=w.invite;if(!code){code=uid();put('workers',{...w,invite:code})}const link=`https://t.me/${BOT}?start=${encodeURIComponent(code)}`,text=`${w.name}, это цех. Откройте ссылку и нажмите «Старт»: задачи будут приходить сюда.`;if(navigator.share)navigator.share({text,url:link}).catch(()=>{});else window.open('https://t.me/share/url?url='+encodeURIComponent(link)+'&text='+encodeURIComponent(text),'_blank');break}
     case 'wgoneask':S.confirm='wgone';renderSheet();break;
     case 'wgoneyes':{const w=wById(S.editW);if(!w)break;const prevO=[],prevT=[];for(const o0 of active()){if(!on(o0).some(s=>s.who===w.id&&s.st!=='done'))continue;prevO.push(clone(o0));const n0=clone(o0);n0.stages.forEach(s=>{if(s.who===w.id&&s.st!=='done')s.who=''});put('orders',n0)}for(const t of S.tasks.filter(t=>t.who===w.id&&!t.done)){prevT.push({...t});put('tasks',{...t,who:''})}forceClose();put('workers',{...w,gone:true,goneAt:Date.now()});toast(w.name+': больше не работает',()=>{put('workers',w);prevO.forEach(x=>put('orders',x));prevT.forEach(x=>put('tasks',x));toast('Отменено')});break}
     case 'wback':{const w=wById(S.editW);if(w){forceClose();put('workers',{...w,gone:false});toast(w.name+': снова в команде')}break}
@@ -775,9 +819,10 @@ document.addEventListener('pointercancel',()=>endDrag(null));
 $('#today').textContent=new Date().toLocaleDateString('ru-RU',{weekday:'short',day:'numeric',month:'short'});
 render();
 (async()=>{
+  const ls=await liveStart();if(ls===true)return;
   if(window.claude&&typeof window.claude.use==='function'){try{db=await window.claude.use('db')}catch(e){db=null}}
   if(db){live=true;setSync('','Загружаю','…');slowT=setTimeout(()=>{if(!ready){ready=true;setSync('demo','База отвечает медленно','Медленно');render()}},10000);COLS.forEach(sub)}
-  else{loadDemo();ready=true;setSync('demo','Демо: изменения сохраняются только в этом браузере','Демо');render()}
+  else{loadDemo();ready=true;setSync('demo','Демо: изменения сохраняются только в этом браузере','Демо');render();if(ls)toast(ls)}
 })();
 }
 </script>
