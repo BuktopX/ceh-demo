@@ -215,6 +215,17 @@ button.cnt-box{border:0;text-align:left;cursor:pointer;color:inherit;font:inheri
 .drow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 8px 8px 12px;background:var(--surf);border-radius:14px;box-shadow:inset 0 0 0 1px var(--line)}
 .drow .chip{flex:0 0 150px;justify-content:flex-start}
 .drow select{flex:1 1 160px;width:auto}
+.drow .rate{flex:0 0 120px;width:120px}
+.mtot{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:10px}
+.mtot div{display:grid;gap:2px;padding:12px 14px;border-radius:14px;background:var(--surf);box-shadow:inset 0 0 0 1px var(--line)}
+.mtot b{font-size:20px;line-height:1.2}.mtot span{font-size:14px;color:var(--mut)}
+.mtot .due b{color:var(--prob)}
+.mrow{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:10px 14px;border:0;border-radius:14px;background:var(--surf);box-shadow:inset 0 0 0 1px var(--line);cursor:pointer;color:inherit;font:inherit;min-height:56px}
+.mrow .nm{display:grid;flex:1;min-width:0}.mrow .nm span{font-size:14px;color:var(--mut)}
+.amt{font-weight:700;white-space:nowrap}.amt.due{color:var(--prob)}.amt.plus{color:var(--ok)}
+.hist{display:grid;gap:6px;margin:0;padding:0;list-style:none}
+.hist li{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:8px 12px;border-radius:12px;background:var(--surf);box-shadow:inset 0 0 0 1px var(--line);font-size:14px}
+.hist li .d{color:var(--mut);display:block;font-size:13px}
 .pick{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
 .pk{display:flex;align-items:center;gap:8px;min-height:48px;padding:6px 10px;border-radius:12px;border:1px solid var(--line);background:var(--surf);cursor:pointer;font-weight:600;text-align:left}
 .trow{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px;padding:12px 14px;border-radius:14px;background:var(--surf);box-shadow:inset 0 0 0 1px var(--line)}
@@ -335,9 +346,9 @@ const ST={todo:'Ждёт',doing:'В работе',done:'Готово',problem:'�
    Bot contract: worker.invite is the single-use /start code; the bot stores the chat id in worker.tgChat. */
 const BOT='shin_mebel_bot';
 const isLead=w=>!!w&&!!w.lead;
-const COLS=['workers','orders','tasks','settings'];
+const COLS=['workers','orders','tasks','settings','payments'];
 const SN=Object.fromEntries(STAGES);
-const S={workers:[],orders:[],tasks:[],settings:[],offer:null,hand:'',editW:'',me:'',q:'',f:'all',prob:'',confirm:'',sheet:null,draft:null,isNew:false,exp:new Set(),loaded:new Set(),pick:null,qa:null,wd:null,td:null,snap:'',openSel:''};
+const S={workers:[],orders:[],tasks:[],settings:[],payments:[],md:null,offer:null,hand:'',editW:'',me:'',q:'',f:'all',prob:'',confirm:'',sheet:null,draft:null,isNew:false,exp:new Set(),loaded:new Set(),pick:null,qa:null,wd:null,td:null,snap:'',openSel:''};
 let db=null,live=false,ready=false,slowT=0,toastT=0,undoFn=null;
 const $=s=>document.querySelector(s);
 const LS={get(k){try{return localStorage.getItem(k)||''}catch(e){return ''}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
@@ -369,6 +380,22 @@ const hasProb=o=>on(o).some(s=>s.st==='problem');
 const isLate=o=>cur(o)>=0&&daysTo(o.due)<0;
 const routeBar=o=>{const [d,t]=prog(o);return `<span class="route" role="img" aria-label="Готово ${d} из ${t} этапов">${on(o).map(s=>`<i class="${esc(s.st)}" style="--c:${sc(s.k)}" title="${esc(s.name+': '+(ST[s.st]||''))}"></i>`).join('')}</span>`};
 const defMap=()=>((S.settings.find(x=>x.id==='defaults')||{}).map)||{};
+const rateMap=()=>((S.settings.find(x=>x.id==='defaults')||{}).rates)||{};
+const toNum=v=>{const n=parseInt(String(v??'').replace(/\D/g,''),10);return Number.isFinite(n)?n:0};
+const fmtM=n=>Math.round(+n||0).toLocaleString('ru-RU')+' ₸';
+/* Pay: a stage's pay is earned when the stage is done; payments are payouts ('pay') or extra accruals ('add'). */
+function ledger(wid){
+  const t=new Date(),Y=t.getFullYear(),M=t.getMonth(),inM=ts=>{if(!ts)return false;const d=new Date(ts);return d.getFullYear()===Y&&d.getMonth()===M};
+  let earned=0,paid=0,pending=0,month=0;const items=[];
+  for(const o of S.orders)(o.stages||[]).forEach(s=>{const v=+s.pay||0;if(s.on===false||s.who!==wid||!v)return;
+    if(s.st==='done'){earned+=v;if(inM(s.at))month+=v;items.push({at:s.at||o.created||0,kind:'earn',amount:v,text:`${s.name}, № ${o.num}${o.item?' '+o.item:''}`})}
+    else if(!o.archived)pending+=v});
+  for(const p of S.payments){if(p.who!==wid)continue;const v=+p.amount||0,at=p.at||Date.parse(p.date)||0;
+    if(p.kind==='add'){earned+=v;if(inM(at))month+=v}else paid+=v;
+    items.push({at,kind:p.kind==='add'?'add':'pay',amount:v,text:p.note||'',id:p.id,date:p.date})}
+  items.sort((a,b)=>b.at-a.at);
+  return {earned,paid,owed:earned-paid,pending,month,items};
+}
 const defWho=k=>{const m=defMap()[k],mw=m&&wById(m);if(mw&&!mw.gone)return m;const w=staff().filter(w=>(w.skills||[]).includes(k)).sort(sortW)[0];return w?w.id:''};
 const loadOf=id=>{let d=0,q=0;for(const o of active())for(const s of on(o))if(s.who===id&&s.st!=='done'){if(s.st==='todo')q++;else d++}q+=S.tasks.filter(t=>t.who===id&&!t.done).length;return {d,q,n:d+q}};
 const todayLong=()=>{const t=new Date().toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long'});return t.charAt(0).toUpperCase()+t.slice(1)};
@@ -441,7 +468,7 @@ async function liveStart(){
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')pull()});
   return true;
 }
-function saveDemo(){try{localStorage.setItem('ceh.demo.v2',JSON.stringify({workers:S.workers,orders:S.orders,tasks:S.tasks,settings:S.settings}))}catch(e){}}
+function saveDemo(){try{localStorage.setItem('ceh.demo.v2',JSON.stringify({workers:S.workers,orders:S.orders,tasks:S.tasks,settings:S.settings,payments:S.payments}))}catch(e){}}
 function loadDemo(fresh){let x=null;if(!fresh){try{x=JSON.parse(localStorage.getItem('ceh.demo.v2')||'null')}catch(e){}}if(!x||!Array.isArray(x.orders))x=sample();for(const c of COLS)S[c]=Array.isArray(x[c])?x[c]:[];S.workers=S.workers.map(normW)}
 function put(col,obj){const i=S[col].findIndex(x=>x.id===obj.id);if(i<0)S[col].push(obj);else S[col][i]=obj;render();if(!live){saveDemo();return}const {id,...data}=obj;write(col+'/'+id,()=>TOK?api('PUT','/api/doc/'+col+'/'+encodeURIComponent(id),data):db.doc(col+'/'+id).set(data))}
 function del(col,id){S[col]=S[col].filter(x=>x.id!==id);render();if(!live){saveDemo();return}write(col+'/'+id,()=>TOK?api('DELETE','/api/doc/'+col+'/'+encodeURIComponent(id)):db.doc(col+'/'+id).delete())}
@@ -466,7 +493,8 @@ function sample(){
     {id:'w6',name:'Марат',skills:['sborka'],core:false,gone:true,sample:true,phone:'+7 700 000 00 06'}
   ].map(w=>({phone:'',tg:'',invite:w.id+'x'+Math.random().toString(36).slice(2,8),...w}));
   const who={zamer:'w0',proekt:'w4',zakup:'w0',raskroy:'w5',kromka:'w5',prisadka:'w1',pokraska:'w3',sborka:'w2',montazh:'w1'};
-  const mk=(id,num,item,client,phone,due,st,x={})=>({id,num,item,client,phone,due:plus(due),note:x.note||'',created:Date.now(),archived:false,sample:true,stages:STAGES.map(([k,name],i)=>({k,name,on:!(x.off||[]).includes(k),st:st[k]||'todo',who:(x.who||{})[k]||who[k],note:(x.notes||{})[k]||'',at:st[k]==='done'?Date.now()-864e5*(9-i):0}))});
+  const rates={proekt:10000,raskroy:8000,kromka:6000,prisadka:12000,pokraska:25000,sborka:20000,montazh:15000};
+  const mk=(id,num,item,client,phone,due,st,x={})=>({id,num,item,client,phone,due:plus(due),note:x.note||'',created:Date.now(),archived:false,sample:true,stages:STAGES.map(([k,name],i)=>({k,name,on:!(x.off||[]).includes(k),st:st[k]||'todo',who:(x.who||{})[k]||who[k],note:(x.notes||{})[k]||'',at:st[k]==='done'?Date.now()-864e5*(9-i):0,pay:rates[k]||0}))});
   const D='done';
   const O=[
     mk('o1',1001,'Кухня угловая 3,2 м, фасады МДФ в эмали','Жумабаева Асель','+7 701 000 00 01',5,{zamer:D,proekt:D,zakup:D,raskroy:D,kromka:D,prisadka:D,pokraska:'doing'}),
@@ -477,7 +505,8 @@ function sample(){
     mk('o6',1006,'Полки навесные, 3 шт.','Иванов Павел','',4,{proekt:D},{off:['zamer','pokraska','montazh']})
   ];
   const T=[['t1','Забрать петли Blum у поставщика','w0',0],['t2','Заменить пильный диск на форматнике','w5',3],['t3','Отправить Шаху чертежи прихожей','w4',1],['t4','Позвонить Оспанову: перенести сдачу прихожей','w0',0]].map(([id,title,who,d])=>({id,title,who,due:plus(d),done:false,created:Date.now(),at:0,sample:true}));
-  return {workers:W,orders:O,tasks:T,settings:[{id:'defaults',map:{...who},sample:true}]};
+  const P=[{id:'p1',who:'w1',amount:20000,kind:'pay',note:'Аванс наличными',date:plus(-3),at:Date.now()-3*864e5,sample:true},{id:'p2',who:'w2',amount:5000,kind:'add',note:'Доплата за выезд',date:plus(-2),at:Date.now()-2*864e5,sample:true}];
+  return {workers:W,orders:O,tasks:T,settings:[{id:'defaults',map:{...who},rates,sample:true}],payments:P};
 }
 
 function route(){const r=location.hash.slice(1);return TABS.some(t=>t[0]===r)?r:(LS.get('ceh.tab')||'my')}
@@ -522,6 +551,8 @@ function viewMy(){
   const hero=rest.find(x=>x.t==='s'&&x.s.st==='doing')||rest.find(x=>x.t==='s')||rest[0];
   const next=rest.filter(x=>x!==hero);
   let h=(isLead(me)?`<div class="banner" style="background:var(--surf);box-shadow:inset 0 0 0 1px var(--line)"><span>Здесь ваши личные задачи. Всё производство — на доске.</span><a class="btn" href="#board">Открыть доску</a></div>`:'')+`<div class="hello"><h1>${esc(me.name)}, ${it.length?`у вас ${it.length} ${pl(it.length,['задача','задачи','задач'])}`:'на сегодня всё'}</h1><p class="muted">${todayLong()}${dt.length?`. Уже сделано: ${dt.length}`:''}</p></div>`;
+  const ml=ledger(me.id);
+  if(!isLead(me)&&(ml.earned||ml.paid||ml.pending))h+=`<button class="mrow" data-act="money" data-id="${esc(me.id)}" style="margin-bottom:16px"><span class="nm"><b>Мои деньги</b><span>${ml.month?'за этот месяц '+fmtM(ml.month)+' · ':''}ещё в работе ${fmtM(ml.pending)}</span></span><span class="amt${ml.owed>0?' due':''}">${ml.owed<0?'аванс '+fmtM(-ml.owed):'к выплате '+fmtM(ml.owed)}</span></button>`;
   if(probs.length)h+=`<section class="sec"><h2 class="sec-t" style="color:var(--prob)">${I(IC.alert,18)}Ждут решения <span class="cnt">${probs.length}</span></h2>${probs.map(bigCard).join('')}</section>`;
   if(hero)h+=`<section class="sec"><h2 class="sec-t">${hero.t==='s'&&hero.s.st==='doing'?'Сейчас в работе':'Следующая задача'}</h2>${bigCard(hero)}</section>`;
   if(next.length)h+=`<section class="sec"><h2 class="sec-t">Дальше по очереди <span class="cnt">${next.length}</span></h2><div class="list">${next.map(rowCard).join('')}</div></section>`;
@@ -590,16 +621,58 @@ function wCard(w){
 function viewTeam(){
   const m=canManage(),act=staff(),core=act.filter(w=>w.core).sort(sortW),temp=act.filter(w=>!w.core).sort(sortW),gone=S.workers.filter(w=>w.gone).sort(sortW);
   let h=`<div class="page-h"><div><h1>Команда</h1><p class="muted">Сейчас ${act.length} ${pl(act.length,['человек','человека','человек'])}</p></div>${m?`<button class="btn ink" data-act="newworker">${I(IC.plus)}Новый человек</button>`:''}</div>${meNote()}`;
-  const ns=S.workers.concat(S.orders,S.tasks).filter(x=>x.sample).length;
+  const ns=S.workers.concat(S.orders,S.tasks,S.payments).filter(x=>x.sample).length;
   if(ns&&m)h+=S.confirm==='samples'?`<div class="banner"><span>Удалить все примеры (${ns} ${pl(ns,['запись','записи','записей'])})? Постоянная команда и ваши собственные данные останутся.</span><button class="btn warn" data-act="clearyes">Удалить примеры</button><button class="btn ghost" data-act="cancel">Оставить</button></div>`:`<div class="banner"><span>В хабе есть примерные заказы и люди. Уберите их, когда начнёте вносить свои.</span><button class="btn" data-act="clear">Убрать примеры</button></div>`;
   h+=`<section class="sec"><h2 class="sec-t">Постоянная команда <span class="cnt">${core.length}</span></h2>${core.length?`<div class="team">${core.map(wCard).join('')}</div>`:'<p class="muted">Пока никого.</p>'}</section>`;
   h+=`<section class="sec"><h2 class="sec-t">На проектах <span class="cnt">${temp.length}</span></h2>${m?'<p class="muted" style="font-size:14px;margin-top:-4px">Люди на отдельные заказы. Когда человек уходит, откройте карточку и нажмите «Больше не работает»: история и выработка сохранятся.</p>':''}${temp.length?`<div class="team">${temp.map(wCard).join('')}</div>`:''}${m?`<button class="btn ghost wide" data-act="newworker">${I(IC.plus)}Добавить человека на проект</button>`:''}</section>`;
   if(gone.length)h+=`<details class="past"><summary>Бывшие: ${gone.length}</summary><div class="team">${gone.map(wCard).join('')}</div></details>`;
+  if(m)h+=moneySection();
   if(m)h+=defsSection();
+  if(m)h+=aiSection();
   const open=S.tasks.filter(t=>!t.done).sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999'));
   h+=`<section class="sec"><h2 class="sec-t">Разовые задачи <span class="cnt">${open.length}</span></h2>${open.length?`<div class="list">${open.map(t=>`<div class="trow"><span class="nm"><b>${esc(t.title)}</b><span>${esc(wname(t.who))}${t.due?' · ':''}${t.due?dueTag(t.due,1):''}</span></span><button class="btn" data-act="tdone" data-id="${esc(t.id)}">Готово</button>${m?`<button class="icon-btn" data-act="tdel" data-id="${esc(t.id)}" aria-label="Удалить задачу">${I(IC.x,18)}</button>`:'<span></span>'}</div>`).join('')}</div>`:''}<button class="btn ghost wide" data-act="newtask">${I(IC.plus)}Добавить разовую задачу</button></section>`;
   return h;
 }
+function aiSection(){
+  if(!live)return `<section class="sec"><h2 class="sec-t">AI-помощник</h2><p class="muted" style="font-size:14px">В рабочей версии здесь создаётся ключ, по которому личный AI-помощник руководителя читает и меняет хаб.</p></section>`;
+  if(S.ai===undefined){S.ai=null;api('GET','/api/assistant-key').then(r=>{S.ai={on:!!r.on};render()}).catch(()=>{})}
+  const a=S.ai||{};
+  let h=`<section class="sec"><h2 class="sec-t">AI-помощник</h2><p class="muted" style="font-size:14px;margin-top:-4px">Личный помощник в Telegram может читать и менять хаб от вашего имени: заказы, этапы, задачи, команду и выплаты. Удалять он ничего не может.</p>`;
+  if(a.key)h+=`<div class="banner" style="display:grid;gap:10px"><span><b>Ключ создан.</b> Скопируйте его в настройки помощника сейчас: больше он не покажется.</span><label class="f">Адрес<input readonly value="${esc(a.url)}" onclick="this.select()"></label><label class="f">Ключ<input readonly id="aikey" value="${esc(a.key)}" onclick="this.select()"></label><div class="acts"><button class="btn ink" data-act="aicopy">Скопировать ключ</button><button class="btn ghost" data-act="aihide">Готово, скрыть</button></div></div>`;
+  else if(S.confirm==='aioff')h+=`<div class="banner"><span>Отключить помощника? Он сразу потеряет доступ к хабу.</span><button class="btn warn" data-act="aioffyes">Отключить</button><button class="btn ghost" data-act="cancel">Оставить</button></div>`;
+  else h+=`<p class="tgs${a.on?' ok':''}">${I(a.on?IC.check:IC.send,18)}<span>${a.on?'Помощник подключён.':'Помощник не подключён.'}</span></p><div class="acts"><button class="btn" data-act="aikey">${a.on?'Создать новый ключ':'Создать ключ для помощника'}</button>${a.on?'<button class="btn warn" data-act="aioff">Отключить помощника</button>':''}</div>`;
+  return h+'</section>';
+}
+function moneySection(){
+  const ppl=S.workers.filter(w=>!w.hidden).map(w=>({w,l:ledger(w.id)})).filter(x=>x.l.earned||x.l.paid||x.l.pending);
+  const tot=ppl.reduce((a,x)=>({owed:a.owed+Math.max(0,x.l.owed),pending:a.pending+x.l.pending,month:a.month+x.l.month}),{owed:0,pending:0,month:0});
+  const mn=new Date().toLocaleDateString('ru-RU',{month:'long'});
+  ppl.sort((a,b)=>b.l.owed-a.l.owed||sortW(a.w,b.w));
+  return `<section class="sec" id="money"><h2 class="sec-t">Расчёты</h2><p class="muted" style="font-size:14px;margin-top:-4px">Оплата за этап начисляется, когда этап отмечен «Готово». Сумму этапа укажите в заказе.</p>`
+    +`<div class="mtot"><div class="${tot.owed?'due':''}"><b class="num-font">${fmtM(tot.owed)}</b><span>к выплате сейчас</span></div><div><b class="num-font">${fmtM(tot.pending)}</b><span>ещё в работе</span></div><div><b class="num-font">${fmtM(tot.month)}</b><span>начислено за ${esc(mn)}</span></div></div>`
+    +(ppl.length?`<div class="list">${ppl.map(({w,l})=>`<button class="mrow" data-act="money" data-id="${esc(w.id)}">${av(w,'sm')}<span class="nm"><b>${esc(w.name)}</b><span>${l.pending?'ещё в работе '+fmtM(l.pending):'в работе ничего'}</span></span><span class="amt${l.owed>0?' due':''}">${l.owed>0?fmtM(l.owed):l.owed<0?'аванс '+fmtM(-l.owed):'рассчитан'}</span></button>`).join('')}</div>`:'<p class="muted">Начислений пока нет. Укажите оплату на этапах заказа, и здесь появится, кому сколько платить.</p>')
+    +`<button class="btn ghost wide" data-act="money">${I(IC.plus)}Записать выплату</button></section>`;
+}
+function moneySheet(){
+  const m=canManage(),d=S.md,w=wById(d.who),l=w?ledger(w.id):null,leave=S.confirm==='leave'?leaveFoot():'';
+  const ppl=S.workers.filter(x=>!x.hidden&&(!x.gone||ledger(x.id).owed)).sort(sortW);
+  let h=head(`<h2>${w?esc(w.name)+': расчёты':'Выплата'}</h2>`,w?`<p class="muted">${esc(roleText(w)||'')}</p>`:'<p class="muted">Выберите человека.</p>');
+  if(m)h+=`<label class="f">Кому<select data-m="who"${w?'':' data-autofocus'}><option value="">Выберите человека</option>${ppl.map(x=>`<option value="${esc(x.id)}"${x.id===d.who?' selected':''}>${esc(x.name)}</option>`).join('')}</select></label>`;
+  if(l)h+=`<div class="mtot"><div class="${l.owed>0?'due':''}"><b class="num-font">${l.owed<0?'аванс '+fmtM(-l.owed):fmtM(l.owed)}</b><span>${l.owed<0?'выплачено больше, чем заработано':'к выплате'}</span></div><div><b class="num-font">${fmtM(l.pending)}</b><span>ещё в работе</span></div><div><b class="num-font">${fmtM(l.earned)}</b><span>заработано всего</span></div><div><b class="num-font">${fmtM(l.paid)}</b><span>выплачено всего</span></div></div>`;
+  if(m&&w)h+=`<div class="f"><span id="mkl">Что записать</span><div class="seg two-opt" role="group" aria-labelledby="mkl"><button type="button" data-act="mkind" data-v="pay" aria-pressed="${d.kind==='pay'}">Выплату</button><button type="button" data-act="mkind" data-v="add" aria-pressed="${d.kind==='add'}">Начисление</button></div></div>`
+    +`<p class="muted" style="font-size:14px;margin-top:-6px">${d.kind==='pay'?'Деньги, которые вы отдали человеку: зарплата, аванс.':'Работа вне этапов заказа: доплата за выезд, срочность, помощь на другом участке.'}</p>`
+    +`<div class="two"><label class="f">Сумма, ₸<input id="ma" data-m="amount" inputmode="numeric" autocomplete="off" value="${esc(d.amount)}" placeholder="Например: 50 000"></label><label class="f">Дата<input data-m="date" type="date" value="${esc(d.date)}"></label></div>`
+    +`<label class="f">Комментарий<input data-m="note" value="${esc(d.note)}" placeholder="${d.kind==='pay'?'Например: наличными, за ноябрь':'Например: доплата за выезд в Каскелен'}"></label><p class="err" id="merr"></p>`;
+  if(m&&!w)h+='<p class="err" id="merr"></p>';
+  if(l)h+=`<h3 class="p-sub">История</h3>`+(l.items.length?`<ul class="hist">${l.items.slice(0,40).map(x=>`<li><span>${x.kind==='pay'?'Выплата':x.kind==='add'?'Начисление':esc(x.text)}${x.kind!=='earn'&&x.text?': '+esc(x.text):''}<span class="d">${x.at?new Date(x.at).toLocaleDateString('ru-RU',{day:'numeric',month:'long'}):''}</span></span><span class="amt ${x.kind==='pay'?'':'plus'}">${x.kind==='pay'?'−':'+'}${fmtM(x.amount)}</span>${m&&x.id?`<button class="icon-btn" data-act="pdel" data-id="${esc(x.id)}" aria-label="Удалить запись">${I(IC.x,16)}</button>`:'<span></span>'}</li>`).join('')}</ul>`:'<p class="muted">Пока пусто. Здесь появятся закрытые этапы с оплатой и выплаты.</p>');
+  h+=`<div class="foot">${leave||(m?`<button class="btn ink" data-act="psave">${d.kind==='pay'?'Записать выплату':'Добавить начисление'}</button><button class="btn ghost" data-act="sclose">Отмена</button>`:'<button class="btn ink" data-act="sclose">Готово</button>')}</div>`;
+  return h;
+}
+function savePay(){const d=S.md,w=wById(d.who),a=toNum(d.amount),e=$('#merr')||{};
+  if(!w){e.textContent='Выберите человека';return}
+  if(!a){e.textContent='Укажите сумму';$('#ma').focus();return}
+  const p={id:uid(),who:w.id,amount:a,kind:d.kind==='add'?'add':'pay',note:(d.note||'').trim(),date:d.date||plus(0),at:Date.parse(d.date)||Date.now(),by:S.me};
+  forceClose();put('payments',p);toast(`${p.kind==='pay'?'Выплата':'Начисление'} ${fmtM(a)}: ${w.name}`,()=>{del('payments',p.id);toast('Отменено')})}
 function workStats(w){
   const t=new Date(),ms=[[t.getFullYear(),t.getMonth()],t.getMonth()?[t.getFullYear(),t.getMonth()-1]:[t.getFullYear()-1,11]];
   const rows=ms.map(([y,mo])=>{const by={};let n=0;for(const o of S.orders)for(const s of on(o))if(s.who===w.id&&s.st==='done'&&s.at){const x=new Date(s.at);if(x.getFullYear()===y&&x.getMonth()===mo){n++;by[s.k]=(by[s.k]||0)+1}}const nm=new Date(y,mo,1).toLocaleDateString('ru-RU',{month:'long'});return `<div class="stat"><span class="stat-h"><b class="num-font">${n}</b><span>${pl(n,['этап','этапа','этапов'])} · ${nm}</span></span>${n?`<span class="stat-k">${Object.entries(by).map(([k,c])=>`<span class="chip" style="--c:${sc(k)}">${esc(SN[k]||k)} × ${c}</span>`).join('')}</span>`:''}</div>`});
@@ -614,22 +687,24 @@ function countOpen(k,to){let n=0;for(const o of active())for(const s of on(o))if
 function defsSection(){
   if(!S.workers.length)return '';
   const wo=(sel,k)=>'<option value="">Не назначен</option>'+staff().sort((a,b)=>((b.skills||[]).includes(k)-(a.skills||[]).includes(k))||sortW(a,b)).map(w=>`<option value="${esc(w.id)}"${w.id===sel?' selected':''}>${esc(w.name)}</option>`).join('');
-  return `<section class="sec"><h2 class="sec-t">Кто на каком участке</h2><p class="muted" style="font-size:14px;margin-top:-4px">Новые заказы сами назначаются этим людям. В любом заказе исполнителя можно поменять вручную.</p><div class="list">${STAGES.map(([k,n])=>{const cw=defWho(k,n),of=S.offer&&S.offer.k===k?S.offer:null;return `<div class="drow"><span class="chip" style="--c:${sc(k)}">${esc(n)}</span><select data-def="${k}" aria-label="Кто обычно делает этап «${esc(n)}»">${wo(cw,k)}</select></div>${of?`<div class="banner"><span>${esc(wname(of.to))} теперь на участке «${esc(n)}». Передать и уже открытые этапы (${of.n})?</span><button class="btn ink" data-act="offeryes">Передать все ${of.n}</button><button class="btn ghost" data-act="offerno">Только новые заказы</button></div>`:''}`}).join('')}</div></section>`;
+  return `<section class="sec"><h2 class="sec-t">Кто на каком участке</h2><p class="muted" style="font-size:14px;margin-top:-4px">Новые заказы сами назначаются этим людям, с этой оплатой за этап. В любом заказе можно поменять вручную.</p><div class="list">${STAGES.map(([k,n])=>{const cw=defWho(k,n),of=S.offer&&S.offer.k===k?S.offer:null;return `<div class="drow"><span class="chip" style="--c:${sc(k)}">${esc(n)}</span><select data-def="${k}" aria-label="Кто обычно делает этап «${esc(n)}»">${wo(cw,k)}</select><input class="rate" data-rate="${k}" inputmode="numeric" autocomplete="off" value="${rateMap()[k]?esc(rateMap()[k]):''}" placeholder="Оплата, ₸" aria-label="Обычная оплата за этап «${esc(n)}», ₸"></div>${of?`<div class="banner"><span>${esc(wname(of.to))} теперь на участке «${esc(n)}». Передать и уже открытые этапы (${of.n})?</span><button class="btn ink" data-act="offeryes">Передать все ${of.n}</button><button class="btn ghost" data-act="offerno">Только новые заказы</button></div>`:''}`}).join('')}</div></section>`;
 }
+function setRate(k,v){const d=S.settings.find(x=>x.id==='defaults')||{id:'defaults',map:{}};put('settings',{...d,rates:{...(d.rates||{}),[k]:v}})}
 function setDefault(k,to){const d=S.settings.find(x=>x.id==='defaults')||{id:'defaults',map:{}};put('settings',{...d,map:{...(d.map||{}),[k]:to}})}
 function openSheet(mode,id,opener){
   S.sheet=mode;S.confirm='';S.exp=new Set();S.pick=null;S.qa=null;S.editW=mode==='worker'&&id?id:'';
   S.openSel=opener&&opener.dataset&&opener.dataset.act?`[data-act="${opener.dataset.act}"]`+(opener.dataset.id?`[data-id="${opener.dataset.id}"]`:''):'';
   if(mode==='order'){const o=id&&S.orders.find(x=>x.id===id);S.draft=o?clone(o):newOrder();S.isNew=!o;if(o){const c=cur(o);o.stages.forEach((s,i)=>{if(i===c||s.st==='problem')S.exp.add(i)})}}
   if(mode==='worker'){const w=wById(id);S.wd=w?{name:w.name||'',skills:[...(w.skills||[])],lead:!!w.lead,core:!!w.core,remote:!!w.remote,phone:w.phone||'',tg:w.tg||''}:{name:'',skills:[],lead:false,core:false,remote:false,phone:'',tg:''}}
+  if(mode==='money'){const l=id?ledger(id):null;S.md={who:id||'',amount:l&&l.owed>0?String(l.owed):'',kind:'pay',note:'',date:plus(0)}}
   S.anim=true;if(mode==='task'){const me=wById(S.me);S.td={title:'',who:me&&!me.gone?me.id:'',due:''}}
   renderSheet();S.snap=sheetState();$('#sheet').hidden=false;document.documentElement.style.overflow='hidden';
   setTimeout(()=>{const f=$('#sheet [data-autofocus]')||$('#sheet .panel');f&&f.focus()},40);
 }
-const sheetState=()=>S.sheet==='order'?JSON.stringify(S.draft):S.sheet==='worker'?JSON.stringify(S.wd):S.sheet==='task'?JSON.stringify(S.td):'';
-function forceClose(){const sel=S.openSel;S.sheet=null;S.draft=null;S.wd=null;S.td=null;S.confirm='';S.pick=null;S.qa=null;S.openSel='';$('#sheet').hidden=true;$('#sheet').innerHTML='';document.documentElement.style.overflow='';if(sel)setTimeout(()=>{const el=document.querySelector(sel);el&&el.focus({preventScroll:true})},0)}
+const sheetState=()=>S.sheet==='order'?JSON.stringify(S.draft):S.sheet==='worker'?JSON.stringify(S.wd):S.sheet==='task'?JSON.stringify(S.td):S.sheet==='money'?JSON.stringify(S.md&&canManage()?{a:S.md.amount,n:S.md.note}:''):'';
+function forceClose(){const sel=S.openSel;S.sheet=null;S.draft=null;S.wd=null;S.td=null;S.md=null;S.confirm='';S.pick=null;S.qa=null;S.openSel='';$('#sheet').hidden=true;$('#sheet').innerHTML='';document.documentElement.style.overflow='';if(sel)setTimeout(()=>{const el=document.querySelector(sel);el&&el.focus({preventScroll:true})},0)}
 function closeSheet(){if(S.sheet&&sheetState()!==S.snap){S.confirm='leave';renderSheet();const b=$('#sheet [data-act=leaveyes]');b&&b.focus();return}forceClose()}
-function newOrder(){const n=Math.max(1000,...S.orders.map(o=>+o.num||0))+1;return {id:uid(),num:n,client:'',phone:'',item:'',due:'',note:'',created:Date.now(),archived:false,stages:STAGES.map(([k,name])=>({k,name,on:true,st:'todo',who:defWho(k,name),note:'',at:0}))}}
+function newOrder(){const n=Math.max(1000,...S.orders.map(o=>+o.num||0))+1;return {id:uid(),num:n,client:'',phone:'',item:'',due:'',note:'',created:Date.now(),archived:false,stages:STAGES.map(([k,name])=>({k,name,on:true,st:'todo',who:defWho(k,name),note:'',at:0,pay:toNum(rateMap()[k])}))}}
 const head=(t,sub)=>`<div class="grab" aria-hidden="true"></div><div class="p-head"><div>${t}${sub||''}</div><button class="icon-btn" data-act="sclose" aria-label="Закрыть">${I(IC.x,20)}</button></div>`;
 function renderSheet(){
   const m=S.sheet;if(!m)return;
@@ -659,6 +734,7 @@ function renderSheet(){
       +(w&&!w.gone&&L.n&&others.length?`<div class="probform"><p style="font-weight:600">Передать все открытые задачи (${L.n}) другому человеку</p><p class="muted" style="font-size:14px">Например, если человек заболел или ушёл с проекта.</p><div class="two"><select id="hto" aria-label="Кому передать">${others.map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select><button class="btn" data-act="handall">Передать все ${L.n}</button></div></div>`:'')
       +`<div class="foot">${foot}</div>`}
   else if(m==='order')h=orderSheet();
+  else if(m==='money')h=moneySheet();
   $('#sheet').innerHTML=`<div class="panel${S.pick?' picking':''}${S.anim?' anim':''}" role="dialog" aria-modal="true" tabindex="-1">${h}</div>`;
   S.anim=false;const np=$('.panel');if(np&&top)np.scrollTop=top;
   if(fk){const el=$('#sheet '+fk);el&&el.focus({preventScroll:true})}
@@ -669,9 +745,9 @@ function orderSheet(){
   const wo=(sel,k)=>{const l=staff().sort((a,b)=>((b.skills||[]).includes(k)-(a.skills||[]).includes(k))||sortW(a,b)),g=sel&&!l.some(w=>w.id===sel)&&wById(sel);return '<option value="">Не назначен</option>'+l.map(w=>`<option value="${esc(w.id)}"${w.id===sel?' selected':''}>${esc(w.name)}</option>`).join('')+(g?`<option value="${esc(g.id)}" selected>${esc(g.name)} (не работает)</option>`:'')};
   const fields=`<label class="f">Изделие<input data-f="item" ${S.isNew?'data-autofocus':''} value="${esc(d.item)}" placeholder="Например: шкаф-купе 2400×1800×600"></label><div class="two"><label class="f">Клиент<input data-f="client" value="${esc(d.client)}" placeholder="Имя и фамилия" autocomplete="off"></label><label class="f">Телефон<input data-f="phone" type="tel" inputmode="tel" value="${esc(d.phone)}" placeholder="+7 7__ ___ __ __"></label><label class="f">Срок сдачи<input data-f="due" type="date" value="${esc(d.due)}"></label></div><label class="f">Примечание<textarea data-f="note" placeholder="Адрес, материалы, пожелания клиента">${esc(d.note)}</textarea></label><p class="err" id="serr"></p>`;
   const stages=`<ol class="tl-list">${d.stages.map((s,i)=>{const off=s.on===false,ex=!off&&S.exp.has(i),w=wById(s.who),fit=pw&&(pw.skills||[]).includes(s.k);
-    const sum=off?'Не нужен для этого заказа':[ST[s.st],s.st==='done'&&s.at?new Date(s.at).toLocaleDateString('ru-RU',{day:'numeric',month:'short'}):'',s.st==='problem'&&s.note?s.note:''].filter(Boolean).join(', ');
+    const sum=off?'Не нужен для этого заказа':[ST[s.st],s.pay?fmtM(s.pay):'',s.st==='done'&&s.at?new Date(s.at).toLocaleDateString('ru-RU',{day:'numeric',month:'short'}):'',s.st==='problem'&&s.note?s.note:''].filter(Boolean).join(', ');
     const slot=off?'':`<button type="button" class="slot${w?' has':''}" data-act="slot" data-i="${i}" aria-label="Исполнитель этапа «${esc(s.name)}»: ${w?esc(w.name):'не назначен'}${pw?'. Нажмите, чтобы поставить: '+esc(pw.name):''}">${w?av(w,'sm')+`<span class="nm">${esc(w.name)}</span>`:I(IC.plus,16)+`<span class="nm">${pw?'Сюда':'Кто?'}</span>`}</button>`;
-    return `<li class="tl-i ${off?'off':esc(s.st)}${fit?' fit':''}" data-i="${i}" style="--c:${sc(s.k)}"><span class="tl-dot">${s.st==='done'&&!off?I(IC.check,13):''}</span><div class="tl-card"><div class="tl-h"><button type="button" class="tl-x" data-act="tlx" data-i="${i}" aria-expanded="${ex}"${off?' disabled':''}><b>${esc(s.name)}</b>${ex?'':`<span class="tl-sum">${esc(sum)}</span>`}</button>${slot}<label class="sw"><input type="checkbox" data-sf="on" data-i="${i}"${off?'':' checked'} aria-label="Этап «${esc(s.name)}» нужен"></label></div>${ex?`<div class="seg" role="group" aria-label="Статус этапа ${esc(s.name)}">${Object.entries(ST).map(([k,l])=>`<button type="button" class="${k}" aria-pressed="${s.st===k}" data-act="sst" data-i="${i}" data-v="${k}">${l}</button>`).join('')}</div><div class="two"><label class="f">Исполнитель<select data-sf="who" data-i="${i}">${wo(s.who,s.k)}</select></label><label class="f">Заметка<input data-sf="note" data-i="${i}" value="${esc(s.note||'')}" placeholder="Например: фасады отдельно"></label></div>`:''}</div></li>`}).join('')}</ol>`;
+    return `<li class="tl-i ${off?'off':esc(s.st)}${fit?' fit':''}" data-i="${i}" style="--c:${sc(s.k)}"><span class="tl-dot">${s.st==='done'&&!off?I(IC.check,13):''}</span><div class="tl-card"><div class="tl-h"><button type="button" class="tl-x" data-act="tlx" data-i="${i}" aria-expanded="${ex}"${off?' disabled':''}><b>${esc(s.name)}</b>${ex?'':`<span class="tl-sum">${esc(sum)}</span>`}</button>${slot}<label class="sw"><input type="checkbox" data-sf="on" data-i="${i}"${off?'':' checked'} aria-label="Этап «${esc(s.name)}» нужен"></label></div>${ex?`<div class="seg" role="group" aria-label="Статус этапа ${esc(s.name)}">${Object.entries(ST).map(([k,l])=>`<button type="button" class="${k}" aria-pressed="${s.st===k}" data-act="sst" data-i="${i}" data-v="${k}">${l}</button>`).join('')}</div><div class="two"><label class="f">Исполнитель<select data-sf="who" data-i="${i}">${wo(s.who,s.k)}</select></label><label class="f">Оплата за этап, ₸<input data-sf="pay" data-i="${i}" inputmode="numeric" autocomplete="off" value="${s.pay?esc(s.pay):''}" placeholder="Не указана"></label></div><label class="f">Заметка<input data-sf="note" data-i="${i}" value="${esc(s.note||'')}" placeholder="Например: фасады отдельно"></label>`:''}</div></li>`}).join('')}</ol>`;
   const foot=S.confirm==='leave'?leaveFoot():S.confirm==='del'?`<span style="flex:1 1 100%;font-weight:600">Удалить заказ № ${esc(d.num)} насовсем? Это нельзя отменить.</span><button class="btn warn" data-act="sdelyes">Удалить заказ</button><button class="btn ghost" data-act="cancel">Оставить</button>`:`<button class="btn ink" data-act="ssave">${S.isNew?'Создать заказ':'Сохранить'}</button>${S.isNew?'':`<button class="btn" data-act="sarch">${d.archived?'Вернуть':'В архив'}</button><button class="icon-btn" data-act="sdel" aria-label="Удалить заказ" style="color:var(--prob)">${I('<path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/>',20)}</button>`}`;
   const title=S.isNew?`<p class="onum">№ ${esc(d.num)}</p><h2>Новый заказ</h2>`:`<p class="onum">№ ${esc(d.num)}${d.archived?' · в архиве':''}</p><h2>${esc(d.item||'Без названия')}</h2>`;
   const sub=S.isNew?'':`<p class="muted">${esc(d.client||'')}${d.due?' ':''}${dueTag(d.due)}</p>`;
@@ -732,6 +808,15 @@ document.addEventListener('click',e=>{
     case 'newtask':openSheet('task',null,b);break;
     case 'newworker':openSheet('worker',null,b);break;
     case 'who':openSheet('who',null,b);break;
+    case 'money':openSheet('money',id||'',b);break;
+    case 'aikey':api('POST','/api/assistant-key').then(r=>{S.ai={on:true,key:r.key,url:r.url};render()}).catch(()=>toast('Не получилось. Проверьте интернет и повторите.'));break;
+    case 'aicopy':{const k=$('#aikey');if(k){k.select();(navigator.clipboard?navigator.clipboard.writeText(k.value):Promise.reject()).then(()=>toast('Ключ скопирован'),()=>{document.execCommand('copy');toast('Ключ скопирован')})}break}
+    case 'aihide':S.ai={on:true};render();break;
+    case 'aioff':S.confirm='aioff';render();break;
+    case 'aioffyes':S.confirm='';api('DELETE','/api/assistant-key').then(()=>{S.ai={on:false};render();toast('Помощник отключён')}).catch(()=>toast('Не получилось. Проверьте интернет и повторите.'));break;
+    case 'mkind':if(S.md){S.md.kind=b.dataset.v;const l=ledger(S.md.who);S.md.amount=S.md.kind==='pay'&&l.owed>0?String(l.owed):'';renderSheet()}break;
+    case 'psave':savePay();break;
+    case 'pdel':{const p=S.payments.find(x=>x.id===id);if(!p)break;del('payments',id);if(S.sheet==='money')renderSheet();toast('Запись удалена',()=>{put('payments',p);if(S.sheet==='money')renderSheet();toast('Отменено')});break}
     case 'signout':signOut('Вы вышли. Войти снова можно через бот @'+BOT+'.');break;
     case 'setme':{if(live)break;S.me=id;LS.set('ceh.me',id);S.prob='';if(S.sheet==='who')forceClose();const tgt=isLead(wById(id))?'board':'my';if(route()!==tgt)location.hash=tgt;render();if(isLead(wById(id)))toast('Здравствуйте, '+wname(id)+'! Ваши личные задачи во вкладке «Мои»');break}
     case 'logout':S.me='';LS.set('ceh.me','');forceClose();location.hash='board';render();break;
@@ -775,13 +860,16 @@ document.addEventListener('input',e=>{
   if(el.dataset.t&&S.td){S.td[el.dataset.t]=el.value;const x=$('#terr');if(x)x.textContent='';return}
   if(el.dataset.w&&S.wd){S.wd[el.dataset.w]=el.type==='checkbox'?el.checked:el.value;const x=$('#werr');if(x)x.textContent='';return}
   if(el.dataset.q&&S.qa){S.qa[el.dataset.q]=el.value;const x=$('#qaerr');if(x)x.textContent='';return}
+  if(el.dataset.m&&S.md){if(el.dataset.m==='who'){const l=ledger(el.value);S.md.who=el.value;S.md.amount=S.md.kind==='pay'&&l.owed>0?String(l.owed):'';renderSheet();return}S.md[el.dataset.m]=el.value;const x=$('#merr');if(x)x.textContent='';return}
   if(!d)return;
   if(el.dataset.f){d[el.dataset.f]=el.value;if(el.dataset.f==='item'){const x=$('#serr');if(x)x.textContent=''}}
   else if(el.dataset.sf==='note')d.stages[+el.dataset.i].note=el.value;
+  else if(el.dataset.sf==='pay')d.stages[+el.dataset.i].pay=toNum(el.value);
 });
 document.addEventListener('focusout',e=>{const el=e.target;if(!el.dataset||!S.wd)return;if(el.dataset.w==='phone'){const p=normPhone(el.value);if(p){el.value=p;S.wd.phone=p}}else if(el.dataset.w==='tg'){const t=normTg(el.value);if(t){el.value=t;S.wd.tg=t}}});
 document.addEventListener('change',e=>{
   const el=e.target,d=S.draft;
+  if(el.dataset.rate){const k=el.dataset.rate,v=toNum(el.value);setRate(k,v);toast(v?`«${SN[k]}»: ${fmtM(v)} за этап в новых заказах`:`«${SN[k]}»: оплата не указана`);return}
   if(el.dataset.def){const k=el.dataset.def,to=el.value;setDefault(k,to);const c=to?countOpen(k,to):0;S.offer=c?{k,to,n:c}:null;render();if(!c)toast(to?'Теперь «'+SN[k]+'»: '+wname(to):'Участок «'+SN[k]+'» без исполнителя');return}
   if(!d||!el.dataset.sf)return;
   const s=d.stages[+el.dataset.i];
