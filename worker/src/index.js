@@ -5,6 +5,7 @@
 const COLS = ['workers', 'orders', 'tasks', 'settings'];
 const BTN_TASKS = '📋 Мои задачи';
 const BTN_LOGIN = '💻 Войти с компьютера';
+const BTN_HELP = '❓ Помощь';
 const MONTHS = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
 const enc = new TextEncoder();
 
@@ -29,6 +30,7 @@ async function route(req, env, ctx) {
     const m = p.match(/^\/api\/doc\/(workers|orders|tasks|settings)\/([\w-]{1,64})$/);
     if (m && req.method === 'PUT') return putDoc(req, env, ctx, me, m[1], m[2]);
     if (m && req.method === 'DELETE') return delDoc(req, env, me, m[1], m[2]);
+    if (p === '/api/digest' && req.method === 'POST') { if (!me.lead) return json({ error: 'forbidden' }, 403, env, req); await daily(env, me.id); return json({ ok: true }, 200, env, req); }
   }
   if (p === '/') return new Response('Цех: сервер работает', { headers: { 'content-type': 'text/plain; charset=utf-8' } });
   return json({ error: 'not found' }, 404, env, req);
@@ -188,7 +190,26 @@ async function tg(env, method, body) {
 }
 const send = (env, chat, text, kb) => tg(env, 'sendMessage', { chat_id: chat, text, parse_mode: 'HTML', disable_web_page_preview: true, ...(kb ? { reply_markup: kb } : {}) });
 const openBtn = env => ({ text: 'Открыть цех', web_app: { url: env.HUB_URL } });
-const mainKb = () => ({ keyboard: [[{ text: BTN_TASKS }], [{ text: BTN_LOGIN }]], resize_keyboard: true, is_persistent: true });
+const mainKb = () => ({ keyboard: [[{ text: BTN_TASKS }], [{ text: BTN_HELP }, { text: BTN_LOGIN }]], resize_keyboard: true, is_persistent: true });
+const helpText = w => `<b>Как пользоваться ботом цеха</b>
+
+📋 <b>Мои задачи</b>: ваши этапы и задачи на сегодня.
+
+Когда приходит этап, под ним есть кнопки:
+▶ <b>Начать</b>: вы взялись за работу.
+✓ <b>Готово</b>: этап закончен. Следующий человек сразу получит сообщение, что можно начинать.
+⚠ <b>Проблема</b>: что-то мешает (нет материала, ошибка в размерах). Напишите одним сообщением, что случилось, и руководитель сразу это увидит.
+
+<b>Цех</b>: синяя кнопка слева от поля ввода. В ней все заказы и задачи цеха.
+💻 <b>Войти с компьютера</b>: ссылка, чтобы открыть цех в браузере.
+
+Каждое утро в 9:00 (пн–сб) бот присылает, что можно делать сегодня.` + (w && w.lead ? `
+
+<b>Для руководителя</b>
+• <b>Новый заказ</b>: «Цех» → «Новый заказ». Люди на этапы подставятся сами, по участкам. Поменять: нажмите на человека, потом на этап.
+• <b>Новый человек</b>: «Команда» → «Новый человек». Потом в его карточке «Пригласить в Telegram-бот» и отправьте ему ссылку. Ссылка срабатывает один раз.
+• О проблеме придёт сообщение с кнопкой «Проблема решена». Нажмите её, когда всё уладили: работник получит сообщение, что можно продолжать.
+• В 9:00 сводка: проблемы, просроченные заказы и что сдавать сегодня или завтра.` : '');
 function stageKb(env, o, i, s) {
   const id = `${o.id}:${i}`, rows = [];
   if (s.st === 'todo') rows.push([{ text: '▶ Начать', callback_data: 'a:' + id }, { text: '✓ Готово', callback_data: 'd:' + id }]);
@@ -258,20 +279,24 @@ async function handle(env, u) {
     if (w) {
       for (const x of ws) if (x.id !== w.id && String(x.tgId) === String(m.from.id)) { const { tgId, tgChat, tgUser, ...r } = x; await save(env, 'workers', r); }
       await save(env, 'workers', { ...w, tgId: m.from.id, tgChat: chat, tgUser: m.from.username || '', tg: w.tg || m.from.username || '', usedInvite: w.invite, invite: '' });
-      return send(env, chat, `Здравствуйте, ${e(w.name)}! 👋\nЭто бот цеха. Сюда будут приходить ваши этапы и задачи, отмечать их можно кнопками прямо здесь.\n\nВесь цех открывается кнопкой «Цех» слева от поля ввода.`, mainKb());
+      await send(env, chat, `Здравствуйте, ${e(w.name)}! 👋\nЭто бот цеха. Сюда будут приходить ваши этапы и задачи, отмечать их можно кнопками прямо здесь.\n\nВесь цех открывается кнопкой «Цех» слева от поля ввода.`, mainKb());
+      const h = await send(env, chat, helpText(w));
+      if (h && h.ok) await tg(env, 'pinChatMessage', { chat_id: chat, message_id: h.result.message_id, disable_notification: true });
+      return;
     }
     if (me) return send(env, chat, `С возвращением, ${e(me.name)}!`, mainKb());
     return send(env, chat, code ? 'Это приглашение уже использовано или устарело. Попросите руководителя прислать новое.' : 'Это бот мебельного цеха. Чтобы подключиться, попросите руководителя прислать вам приглашение.');
   }
   if (!me) return send(env, chat, 'Вы ещё не подключены. Попросите руководителя прислать вам приглашение.');
   const wait = await kvGet(env, 'prob:' + chat);
-  if (wait && text && !text.startsWith('/') && text !== BTN_TASKS && text !== BTN_LOGIN) {
+  if (wait && text && !text.startsWith('/') && text !== BTN_TASKS && text !== BTN_LOGIN && text !== BTN_HELP) {
     await kvDel(env, 'prob:' + chat);
     const [oid, i] = wait.split(':');
     return reportProblem(env, me, chat, oid, +i, text);
   }
   if (text === '/tasks' || text === BTN_TASKS) return sendTasks(env, me, chat);
   if (text === '/login' || text === BTN_LOGIN) return sendLogin(env, me, chat);
+  if (text === '/help' || text === BTN_HELP) return send(env, chat, helpText(me), mainKb());
   return send(env, chat, 'Нажмите «Мои задачи», чтобы увидеть свои этапы, или откройте цех кнопкой «Цех».', mainKb());
 }
 
@@ -365,9 +390,9 @@ async function onCallback(env, q) {
 }
 
 /* ---------- morning digest, 9:00 Almaty, Mon–Sat ---------- */
-async function daily(env) {
+async function daily(env, only) {
   if (!env.BOT_TOKEN) return;
-  const ws = (await all(env, 'workers')).filter(w => !w.gone && w.tgChat);
+  const ws = (await all(env, 'workers')).filter(w => !w.gone && w.tgChat && (!only || w.id === only));
   const os = (await all(env, 'orders')).filter(o => !o.archived && !finished(o));
   const ts = await all(env, 'tasks');
   const today = almatyDate(0), tomorrow = almatyDate(1);
@@ -397,7 +422,7 @@ async function setup(env, url) {
   const res = {
     bot: me.ok ? me.result.username : null,
     webhook: (await tg(env, 'setWebhook', { url: url.origin + '/tg', secret_token: env.WEBHOOK_SECRET, allowed_updates: ['message', 'callback_query'], drop_pending_updates: true })).ok,
-    commands: (await tg(env, 'setMyCommands', { commands: [{ command: 'tasks', description: 'Мои задачи' }, { command: 'login', description: 'Войти в цех с компьютера' }] })).ok,
+    commands: (await tg(env, 'setMyCommands', { commands: [{ command: 'tasks', description: 'Мои задачи' }, { command: 'login', description: 'Войти в цех с компьютера' }, { command: 'help', description: 'Как пользоваться ботом' }] })).ok,
     menu: (await tg(env, 'setChatMenuButton', { menu_button: { type: 'web_app', text: 'Цех', web_app: { url: env.HUB_URL } } })).ok,
     description: (await tg(env, 'setMyDescription', { description: 'Бот мебельного цеха: этапы заказов, задачи и уведомления. Подключение по приглашению руководителя.' })).ok,
     short: (await tg(env, 'setMyShortDescription', { short_description: 'Этапы заказов и задачи цеха' })).ok
